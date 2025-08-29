@@ -1,0 +1,129 @@
+version: '3.8'
+
+services:
+  # API Service - Inference endpoint
+  demand-forecasting-api:
+    build:
+      context: .
+      target: application
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models
+      - ./logs:/app/logs
+    environment:
+      - PYTHONPATH=/app
+      - TF_CPP_MIN_LOG_LEVEL=2
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+    depends_on:
+      - mlflow
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Training Service - Model training
+  demand-forecasting-training:
+    build:
+      context: .
+      target: training
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models
+      - ./logs:/app/logs
+      - ./plots:/app/plots
+    environment:
+      - PYTHONPATH=/app
+      - TF_CPP_MIN_LOG_LEVEL=2
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+    command: python src/train_model.py
+    depends_on:
+      - mlflow
+    profiles:
+      - training  # Only start when specifically requested
+
+  # MLFlow Tracking Server
+  mlflow:
+    image: python:3.9-slim
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./mlruns:/mlruns
+      - ./mlflow_data:/mlflow_data
+    environment:
+      - MLFLOW_BACKEND_STORE_URI=sqlite:///mlflow_data/mlflow.db
+      - MLFLOW_DEFAULT_ARTIFACT_ROOT=/mlruns
+    command: >
+      bash -c "
+        pip install mlflow==2.8.1 &&
+        mlflow server 
+        --backend-store-uri sqlite:///mlflow_data/mlflow.db 
+        --default-artifact-root /mlruns 
+        --host 0.0.0.0 
+        --port 5000
+      "
+    restart: unless-stopped
+
+  # Jupyter Notebook for development
+  jupyter:
+    build:
+      context: .
+      target: training
+    ports:
+      - "8888:8888"
+    volumes:
+      - .:/app
+    environment:
+      - PYTHONPATH=/app
+      - JUPYTER_ENABLE_LAB=yes
+    command: >
+      bash -c "
+        pip install jupyterlab &&
+        jupyter lab 
+        --ip=0.0.0.0 
+        --port=8888 
+        --no-browser 
+        --allow-root 
+        --NotebookApp.token=''
+      "
+    profiles:
+      - development  # Only start in development mode
+
+  # Redis for caching predictions (optional)
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    profiles:
+      - production  # Only in production setup
+
+  # Prometheus for monitoring (optional)
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--web.enable-lifecycle'
+    profiles:
+      - monitoring
+
+volumes:
+  redis_data:
+  mlflow_data:
+
+networks:
+  default:
+    name: demand-forecasting-network
